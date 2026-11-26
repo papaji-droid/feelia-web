@@ -23,10 +23,14 @@ run-local.bat            # hoac: npm install && npm start
 Goi free: Postgres bi xoa sau 30 ngay (nang goi truoc han hoac tai ban sao luu o `/api/backup`); web service ngu sau 15 phut khong co truy cap, lan mo dau cham ~30 giay.
 
 ## Xu ly anh (trang quan tri)
-- `src/imgtools.js`: xoa watermark theo mau nha si (hoc alpha + mau tung diem anh tu nhieu anh, tinh nguoc phep tron),
-  AI ve lai cho watermark dac (MI-GAN, MIT), cat khung 4:5 giu tron nguoi mau (MediaPipe, Apache 2.0). Chi tai khi admin dung.
+- `src/imgtools.js`: tu tim va xoa watermark tren tung anh khi nhap hang loat: do vung chu (PP-OCRv5 det, Apache 2.0),
+  tach dung tung net chu/nhan, phan biet chu chen them voi chu in tren san pham, so ca lo anh de ghep watermark lap lai;
+  ve lai nen bang LaMa (Apache 2.0, ban nen 37 MB) hoac noi suy min voi nen tron, du phong MI-GAN (MIT) va PatchMatch.
+  Cat khung 4:5 giu tron nguoi mau (MediaPipe, Apache 2.0). Chi tai khi admin dung.
+- AI chay trong trinh duyet bang onnxruntime-web (goi WebGPU: co card do hoa thi chay tren card, khong thi CPU).
 - Mo hinh AI tai tu CDN (HuggingFace, Google) lan dau, kiem tra ma bam, luu dem trong trinh duyet. Muon tu luu tru:
-  dat `migan_pipeline_v2.onnx` va `efficientdet_lite0.tflite` vao thu muc `models/` (server phuc vu o `/models/...`).
+  dat `lama_int4_int8_r4.onnx`, `ppocrv5_mobile_det.onnx`, `migan_pipeline_v2.onnx`, `efficientdet_lite0.tflite`
+  vao thu muc `models/` (server phuc vu o `/models/...`).
 - Trang gui header COOP/COEP (credentialless) de AI chay nhieu luong trong trinh duyet.
 - Chi tiet thuat toan va so do chat luong: `docs/quan-tri-web-free-a.md` muc 4b, 4c.
 

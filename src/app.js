@@ -463,30 +463,26 @@ async function decode(file){
   try{return await createImageBitmap(file)}catch(e){}
   const u=URL.createObjectURL(file);try{return await loadImg(u)}finally{setTimeout(()=>URL.revokeObjectURL(u),3000)}
 }
-/* Công cụ xử lý ảnh nâng cao (src/imgtools.js): xóa watermark chính xác từng điểm, AI vẽ lại, nhận diện người mẫu.
+/* Công cụ xử lý ảnh nâng cao (src/imgtools.js): tự tìm và xóa watermark đúng từng nét, AI vẽ lại nền, nhận diện người mẫu.
    Chỉ tải khi chủ shop dùng tới, khách xem trang không phải tải. */
 let IMGP=null;
 function imgTools(){return IMGP||(IMGP=new Promise((ok,no)=>{if(window.FAIMG)return ok(window.FAIMG);
   const s=document.createElement("script");s.src="/imgtools.js";s.async=true;
   s.onload=()=>window.FAIMG?ok(window.FAIMG):no({code:"imgtools"});s.onerror=()=>{IMGP=null;s.remove();no({code:"imgtools"})};document.head.appendChild(s)}))}
 const tools=async()=>{try{return await imgTools()}catch(e){return null}};
-/* mẫu watermark kiểu mới: ảnh mẫu (màu và độ đục từng điểm) đọc một lần rồi giữ trong bộ nhớ */
-const WMT=new Map();
-function wmTpl(w){const k=w.id+"|"+w.m;if(WMT.has(k))return WMT.get(k);
-  const p=(async()=>{const F=await imgTools(),im=await loadImg(refUrl(w.m));return F.tplFromImage(im,w)})();WMT.set(k,p);p.catch(()=>WMT.delete(k));return p}
-async function wmApply(F,c,w){
-  if(w.v===2)return F.applyTemplate(c,await wmTpl(w));
-  if(w.r&&w.r.length){const r=await F.applyRects(c,w.r);return{found:!!r.changed,old:true}}
-  return{found:false};
-}
-/* Đọc ảnh, xóa watermark theo mẫu ở độ phân giải gốc (chính xác hơn), rồi cắt khung 4:5 giữ trọn người mẫu.
-   Không tải được công cụ (mất mạng) thì vẫn cắt khung theo cách cũ để không chặn việc nhập hàng. */
-async function prepFile(file,W,wm){
+/* đọc ảnh ở cỡ xử lý (cạnh dài tối đa 3200): bước dò watermark và bước xóa phải cùng một cỡ */
+async function readScaled(file){
   const b=await decode(file),iw=b.naturalWidth||b.width,ih=b.naturalHeight||b.height,k=Math.min(1,3200/Math.max(iw,ih));
   const c=cnv(Math.max(1,Math.round(iw*k)),Math.max(1,Math.round(ih*k))),g=c2d(c);g.imageSmoothingEnabled=true;g.imageSmoothingQuality="high";g.drawImage(b,0,0,c.width,c.height);if(b.close)b.close();
-  const F=await tools(),info={wm:null,plan:null};
-  if(wm&&F){try{info.wm=await wmApply(F,c,wm)}catch(e){info.wm={found:false,err:true}}}
-  if(F){try{info.plan=F.cropPlan(c.width,c.height,await F.people(c))}catch(e){info.plan=null}}
+  return c;
+}
+/* Đọc ảnh, xóa các watermark đã dò (ở độ phân giải gốc, chính xác hơn), rồi cắt khung 4:5 giữ trọn người mẫu.
+   sc: kết quả dò của ảnh này ({scan, ppl}) hoặc null. Không tải được công cụ (mất mạng) thì vẫn cắt khung theo cách cũ
+   để không chặn việc nhập hàng. */
+async function prepFile(file,W,sc){
+  const c=await readScaled(file),F=await tools(),info={wm:null,plan:null};
+  if(sc&&sc.scan&&F){try{info.wm=await F.cleanWm(c,sc.scan)}catch(e){info.wm={n:0,err:true}}}
+  if(F){try{info.plan=F.cropPlan(c.width,c.height,sc&&sc.ppl?sc.ppl:await F.people(c))}catch(e){info.plan=null}}
   if(info.plan)await F.drawPlan(c,W.o,info.plan);
   else{const[sx,sy,sw,sh]=cropRect(c),x=W.o.getContext("2d");x.imageSmoothingEnabled=true;x.imageSmoothingQuality="high";x.fillStyle="#fff";x.fillRect(0,0,OW,OH);x.drawImage(c,sx,sy,sw,sh,0,0,OW,OH)}
   return info;
@@ -499,22 +495,18 @@ function domColor(A){
   return[bn,h];
 }
 /* kho ảnh của trang; không có thì nhúng ảnh vào trang */
-let AS=null,asTried=false;
-async function assets(){if(!asTried){asTried=true;AS=await use("assets")}return AS}
+/* giữ lời hứa (không giữ kết quả): nhiều ảnh tải lên cùng lúc đều chờ cùng một lần hỏi kho, không ảnh nào thấy "chưa có kho"
+   rồi nhúng thẳng vào trang */
+let ASP=null;
+const assets=()=>ASP||(ASP=Promise.resolve().then(()=>use("assets")).catch(()=>null));
 async function putImg(blob){
   const a=await assets();
   if(a){let tries=0;for(;;){try{const r=await a.upload(blob,{type:"image/jpeg"});if(!r||!/^[A-Za-z0-9_-]{16,64}$/.test(r.id))throw{code:"upstream_error"};return"a:"+r.id}
     catch(e){const c=e&&e.code;if((c==="rate_limited"&&tries<2)||(c==="store_unavailable"&&tries<1)){tries++;await sleep(c==="rate_limited"?4000*tries:1500);continue}throw e}}}
   const u=await blobToData(blob),k="m"+Date.now().toString(36)+Math.random().toString(36).slice(2,7);MEDIA.p[k]=u;mTouched=true;return"d:"+k;
 }
-/* ảnh PNG (mẫu watermark): lưu kho ảnh, không có kho thì nhúng vào trang */
-async function putPng(blob){
-  const a=await assets();
-  if(a){const r=await a.upload(blob,{type:"image/png"});if(!r||!/^[A-Za-z0-9_-]{16,64}$/.test(r.id))throw{code:"upstream_error"};return"a:"+r.id}
-  const u=await blobToData(blob),k="w"+Date.now().toString(36)+Math.random().toString(36).slice(2,7);MEDIA.p[k]=u;mTouched=true;return"d:"+k;
-}
-async function processFile(file,W,wm){
-  await logoReady();const info=await prepFile(file,W,wm);
+async function processFile(file,W,sc){
+  await logoReady();const info=await prepFile(file,W,sc);
   const A=analyze(W.o),m=suggest(A,DB.brand.st,DB.brand.sz)[0];stampTo(W.o,m,W.s);
   const[ob,sb]=await Promise.all([toBlob(W.o,.9),toBlob(W.s,.85)]),[o,s]=await Promise.all([putImg(ob),putImg(sb)]);
   return{ph:{s,o,m},color:domColor(A),info};
@@ -534,16 +526,22 @@ const errText=e=>ERRMSG[e&&e.code]||"Có lỗi khi xử lý ảnh ("+((e&&e.code
 let JOB=null;
 function jobUI(){
   const j=$("#job");j.hidden=!JOB;if(!JOB)return;
-  const pc=JOB.total?Math.round(JOB.done/JOB.total*100):100,sec=(performance.now()-JOB.t0)/1000;
+  const pc=JOB.total?Math.round(JOB.done/JOB.total*100):100,sec=(performance.now()-(JOB.tp||JOB.t0))/1000;
   $("#jobT").textContent=JOB.end?JOB.summary:`${JOB.label}: ${JOB.done}/${JOB.total} ảnh`;
   $("#jobS").textContent=JOB.end?"":JOB.done?`Còn khoảng ${Math.max(1,Math.round(sec/JOB.done*(JOB.total-JOB.done)))} giây`:"Đang bắt đầu…";
   $("#jobBar").style.width=pc+"%";$("#jobStop").hidden=JOB.end||JOB.stop;$("#jobOk").hidden=!JOB.end;
 }
-async function runJob(label,items,fn,after,conc){
+/* pre: lượt chuẩn bị chạy trước trên cùng danh sách ({label, fn(item,k), conc, done()}), vd dò watermark cả lô */
+async function runJob(label,items,fn,after,conc,pre){
   if(JOB&&!JOB.end)return toast("Đang có việc chạy, chờ xong đã");
   try{await logoReady()}catch(e){return toast(errText(e))}
-  JOB={label,total:items.length,done:0,fail:0,stop:false,end:false,t0:performance.now(),err:null};jobUI();
+  JOB={label:pre?pre.label:label,total:items.length,done:0,fail:0,stop:false,end:false,t0:performance.now(),tp:performance.now(),err:null};jobUI();
   let next=0;const J=JOB;
+  if(pre){let nx=0;
+    await Promise.all(Array.from({length:Math.min(pre.conc||2,items.length)},async()=>{while(!J.stop){const k=nx++;if(k>=items.length)break;try{await pre.fn(items[k],k)}catch(e){}J.done++;jobUI()}}));
+    if(J.stop){J.end=true;J.summary="Đã dừng, chưa xử lý ảnh nào.";jobUI();return}
+    try{if(pre.done)await pre.done()}catch(e){}
+    J.label=label;J.done=0;J.tp=performance.now();jobUI()}
   await Promise.all(Array.from({length:Math.min(conc||3,items.length)},async()=>{const W=workCanvas();
     while(!J.stop){const k=next++;if(k>=items.length)break;
       try{await fn(items[k],W,k)}catch(e){J.fail++;J.err=e;if(e&&["quota_or_state","upstream_auth","not_granted"].includes(e.code))J.stop=true}
@@ -558,7 +556,7 @@ function nameFrom(f,i){let n=String(f.name||"").replace(/\.[^.]+$/,"").replace(/
    Ảnh cùng một món được nhận ra nhờ: mỗi món một thư mục, hoặc tên file chung có số thứ tự
    (SP001-1.jpg, SP001-2.jpg), hoặc cột Ảnh trong bảng giá. Giá, tên, size, màu lấy từ bảng giá;
    không có bảng thì đọc giá ghi trong tên (vay-hoa-459k-1.jpg). */
-let IMP=null,IMPURL=[],impT=0,WE=null;
+let IMP=null,IMPURL=[],impT=0;
 const keyN=s=>norm(s).replace(/[^a-z0-9]+/g," ").trim();
 const isImg=f=>/^image\//.test(f.type)||/\.(jpe?g|png|webp|heic|heif)$/i.test(f.name);
 const CAM=/^(img|dsc|dscn|dcim|pxl|photo|image|screenshot|z\d|\d{8}[ _-]\d{6})/i;
@@ -642,13 +640,12 @@ function planImport(){
   });
   return{groups:groups.filter(g=>g.items.length||g.ex),extra,cam,nNew,nUpd,nHid,n,unmatched:T.filter((r,i)=>!byRow.has(i))};
 }
-function impOpen(){if(busy())return;const lw=ls.get("fa_wm","");IMP={files:[],table:null,tname:"",paste:"",err:"",plan:null,lim:60,wm:DB.wm.some(w=>w.id===lw)?lw:""};
+function impOpen(){if(busy())return;IMP={files:[],table:null,tname:"",paste:"",err:"",plan:null,lim:60,auto:ls.get("fa_wmauto","1")!=="0"};
   $("#impB").innerHTML=`<div class="f">
   <div><div class="lbl" style="margin-top:0"><span>1. Ảnh sản phẩm</span></div><div class="opt"><label class="btn ghost sm2" for="impFiles">Chọn ảnh</label><label class="btn ghost sm2" for="impDir">Chọn thư mục</label><button class="lnk" data-a="impclear" id="impClr" hidden>Bỏ chọn</button></div><p class="sm mute" id="impFs" style="margin:6px 0 0"></p></div>
   <div><div class="lbl"><span>2. Bảng giá (không bắt buộc)</span></div><div class="opt"><label class="btn ghost sm2" for="impSheet">Chọn file Excel hoặc CSV</label><button class="lnk" data-a="impsheetx" id="impTx" hidden>Bỏ bảng</button></div>
   <textarea id="impPaste" rows="3" placeholder="Hoặc dán bảng từ Excel, Google Sheets vào đây" aria-label="Dán bảng giá"></textarea><p class="sm mute" id="impTs" style="margin:6px 0 0"></p></div>
-  <div><div class="lbl"><span>3. Xóa watermark có sẵn (không bắt buộc)</span></div><select id="impWm" aria-label="Mẫu xóa watermark"></select>
-  <div class="opt" style="margin-top:8px"><button class="btn ghost sm2" data-a="wmnew">Tạo mẫu từ ảnh đã chọn</button><button class="lnk" data-a="wmnew" data-e="1" id="impWmE" hidden>Sửa mẫu này</button></div><p class="sm mute" id="impWs" style="margin:6px 0 0"></p></div>
+  <div><div class="lbl"><span>3. Watermark của nhà sỉ</span></div><label class="rd"><input type="checkbox" id="impAuto"${IMP.auto?" checked":""}>Tự tìm và xóa watermark: chữ, ký hiệu, nhãn mã hàng chèn lên ảnh</label><p class="sm mute" id="impWs" style="margin:6px 0 0"></p></div>
   <details class="hint"><summary>Cách đặt tên để trang tự gom ảnh đúng món</summary><ul class="facts">
   <li>Mỗi món một thư mục, tên thư mục là tên món, có thể kèm giá: <b>Váy hoa nhí 459k</b>. Chọn thư mục mẹ bằng nút Chọn thư mục (trên máy tính).</li>
   <li>Hoặc đặt tên file theo mã và số thứ tự: <b>SP001-1.jpg</b>, <b>SP001-2.jpg</b>, <b>SP002-1.jpg</b>. Có thể ghi tên và giá: <b>vay-hoa-nhi-459k-1.jpg</b>.</li>
@@ -663,11 +660,8 @@ function updImp(){
   $("#impFs").textContent=nF?`Đã chọn ${nF} ảnh.`:"Chọn nhiều ảnh một lúc. Trên máy tính có thể chọn thư mục, mỗi thư mục con là một món.";$("#impFs").className="sm"+(nF?"":" mute");$("#impClr").hidden=!nF;
   const ts=$("#impTs");ts.className="sm "+(I.err?"bad":"mute");$("#impTx").hidden=!T&&!I.err;
   ts.textContent=I.err||(T?`Đọc được ${T.rows.length} dòng${I.tname?" từ "+I.tname:""}. Cột: ${T.cols.map(c=>COLN[c]).join(", ")}.`:"Cột nên có: Mã, Tên, Giá, Giá giảm, Size, Màu, Danh mục, Ảnh. Không có bảng thì trang đọc giá ghi trong tên file hoặc tên thư mục.");
-  if(I.wm&&!wmById(I.wm))I.wm="";const sel=$("#impWm"),wmo=wmById(I.wm);
-  sel.innerHTML='<option value="">Không xóa watermark</option>'+DB.wm.map(w=>`<option value="${esc(w.id)}">${esc(w.name)} (${esc(wmDesc(w))})</option>`).join("");sel.value=I.wm;$("#impWmE").hidden=!wmo;
-  $("#impWs").textContent=wmo?(wmo.v===2?`Trước khi gán logo, trang xóa đúng từng điểm của watermark "${wmo.name}": chỗ mờ được tính ngược ra màu ảnh gốc, chỗ đặc do AI vẽ lại. Ảnh nào không có watermark này thì để nguyên. Chỉ dùng mẫu cho ảnh của đúng nhà sỉ đó.`
-    :`"${wmo.name}" là mẫu cũ dạng khung chữ nhật: trang chỉ dò nét chữ trong từng khung, kém chính xác hơn. Nên bấm Sửa mẫu này để trang học lại chính xác từ các ảnh đã chọn.`)
-    :"Ảnh của cùng một nhà sỉ thường có cùng một watermark. Chọn từ 10 ảnh của một nhà sỉ ở mục 1, bấm Tạo mẫu: trang so các ảnh để tìm chính xác từng điểm watermark, bạn xem lại rồi lưu. Lần sau chỉ cần chọn mẫu.";
+  $("#impWs").textContent=I.auto?"Trang dò từng ảnh, tách đúng từng nét chữ, ký hiệu, nhãn mã hàng chèn lên ảnh, rồi để AI vẽ lại phần nền bên dưới. Chữ in trên quần áo, nhãn móc treo, logo trên giày túi và mọi thứ trên người mẫu được giữ nguyên. Chọn nhiều ảnh của cùng một nhà sỉ một lúc thì trang so các ảnh với nhau để xóa chính xác hơn. Lần đầu dùng, trình duyệt tải khoảng 50 MB mô hình AI rồi lưu lại."
+    :"Ảnh giữ nguyên, chỉ cắt khung 4:5 và gán logo.";
   impThumbs();const pl=I.plan=nF?planImport():null,w=$("#impPrev");
   if(!pl){w.innerHTML="";$("#impF").innerHTML='<button class="btn ghost wide" data-a="close">Đóng</button>';return}
   const warn=[];
@@ -681,18 +675,22 @@ function updImp(){
     pills.push(g.ex?'<span class="pill">Cập nhật</span>':f.price>0?'<span class="pill">Mới</span>':'<span class="pill warn">Chưa có giá</span>');pills.push(`<span class="pill">${g.items.length} ảnh</span>`);
     return `<div class="arow"><span class="th">${u?`<img class="ph" src="${u}" alt="">`:""}</span><span><b>${esc(f.name)}</b><span class="mute sm">${f.sku?esc(f.sku)+", ":""}${f.price?money(f.sale||f.price):"chưa có giá"}${f.sale?" (gốc "+money(f.price)+")":""}</span><span class="pills">${pills.join("")}</span></span></div>`}).join("")}</div>
   ${pl.groups.length>I.lim?`<div class="morew"><button class="btn ghost sm2" data-a="impmore">Xem thêm ${Math.min(60,pl.groups.length-I.lim)} món</button></div>`:""}`;
-  $("#impF").innerHTML=pl.groups.length?`<button class="btn wide" data-a="impgo">${wmo?"Xóa watermark, gán logo":"Gán logo"}, ${[pl.nNew?`tạo ${pl.nNew} sản phẩm`:"",pl.nUpd?`cập nhật ${pl.nUpd} sản phẩm`:""].filter(Boolean).join(", ")}</button>`:'<button class="btn ghost wide" data-a="close">Đóng</button>';
+  $("#impF").innerHTML=pl.groups.length?`<button class="btn wide" data-a="impgo">${I.auto?"Xóa watermark, gán logo":"Gán logo"}, ${[pl.nNew?`tạo ${pl.nNew} sản phẩm`:"",pl.nUpd?`cập nhật ${pl.nUpd} sản phẩm`:""].filter(Boolean).join(", ")}</button>`:'<button class="btn ghost wide" data-a="close">Đóng</button>';
 }
 async function impGo(){
-  const pl=IMP&&IMP.plan;if(!pl||!pl.groups.length)return;const wm=wmById(IMP.wm)||null;closeAll();
+  const pl=IMP&&IMP.plan;if(!pl||!pl.groups.length)return;const auto=IMP.auto;closeAll();
   const tasks=[];pl.groups.forEach((g,gi)=>g.items.forEach((it,pi)=>tasks.push([gi,pi,it.f])));
-  const res=pl.groups.map(()=>[]),dom=[];let wHit=0,wMiss=0,wErr=0,wAi=0,nPeople=0,nPad=0;
-  /* nạp sẵn công cụ, mẫu, AI và bộ nhận diện người trước khi chạy song song */
+  const res=pl.groups.map(()=>[]),dom=[];let wImg=0,wReg=0,wErr=0,nScan=0,sugg=0,nPeople=0,nPad=0;
+  /* nạp sẵn công cụ, bộ dò chữ, AI vẽ nền và bộ nhận diện người trước khi chạy song song */
   const F=await tools();
-  if(F){F.detector();if(wm){if(wm.v===2){try{await wmTpl(wm)}catch(e){}}F.aiSession()}}
-  else if(wm)toast("Chưa tải được công cụ xóa watermark (kiểm tra mạng). Ảnh vẫn được gán logo nhưng chưa xóa watermark.");
-  await runJob(wm?"Đang xóa watermark và gán logo":"Đang gán logo cho ảnh",tasks,async([gi,pi,f],W)=>{const r=await processFile(f,W,wm);res[gi][pi]=r.ph;if(pi===0)dom[gi]=r.color;
-      const i=r.info||{};if(wm){if(i.wm&&i.wm.err)wErr++;else if(i.wm&&i.wm.found){wHit++;if(i.wm.how==="ai")wAi++}else wMiss++}
+  if(F){F.detector();if(auto)F.warm()}
+  else if(auto)toast("Chưa tải được công cụ xóa watermark (kiểm tra mạng). Ảnh vẫn được gán logo nhưng chưa xóa watermark.");
+  /* lượt 1: dò watermark trên mọi ảnh (chưa sửa ảnh nào), rồi so cả lô: watermark của nhà sỉ lặp lại y hệt trên nhiều ảnh */
+  const SC=tasks.map(()=>null);
+  const pre=auto&&F?{label:"Đang dò watermark",conc:2,fn:async([gi,pi,f],k)=>{const c=await readScaled(f),ppl=await F.people(c),s=await F.scanWm(c,ppl);SC[k]={scan:s,ppl};if(s)nScan++},
+    done:()=>{sugg=F.planWm(SC.map(x=>x&&x.scan)).sugg}}:null;
+  await runJob(auto?"Đang xóa watermark và gán logo":"Đang gán logo cho ảnh",tasks,async([gi,pi,f],W,k)=>{const r=await processFile(f,W,SC[k]);SC[k]=null;res[gi][pi]=r.ph;if(pi===0)dom[gi]=r.color;
+      const i=r.info||{};if(i.wm){if(i.wm.err)wErr++;else if(i.wm.n){wImg++;wReg+=i.wm.n}}
       if(i.plan){nPeople++;if(i.plan.pl+i.plan.pr>1)nPad++}},ok=>{
     let id=Math.max(0,...PRODUCTS.map(p=>p.id)),nNew=0,nUpd=0,nHid=0;const fresh=[];
     pl.groups.forEach((g,gi)=>{
@@ -705,9 +703,10 @@ async function impGo(){
       const c=(r&&r.cat)||guessCat(f.name),p={id:++id,name:f.name.slice(0,80),cat:c,shape:c==="Áo"?"top":c==="Quần"?"pants":c==="Chân váy"?"skirt":c==="Set"?"set":"dress",price:f.price||0,sizes:szs&&szs.length?szs:["S","M","L"],colors:cols&&cols.length?cols:[dom[gi]||["Màu 1","#b9a58f"]],mat:r&&r.mat||"",desc:r&&r.desc||"",photos:phs};
       if(f.sku)p.sku=f.sku;if(f.sale)p.sale=f.sale;if(!(p.price>0)){p.hidden=true;nHid++}fresh.push(p);nNew++});
     PRODUCTS.unshift(...fresh);
-    const wmTxt=wm?` Watermark: đã xóa trên ${wHit} ảnh${wAi?` (${wAi} ảnh có phần đặc do AI vẽ lại)`:""}${wMiss?`, ${wMiss} ảnh không thấy watermark của mẫu này nên để nguyên`:""}${wErr?`, ${wErr} ảnh lỗi khi xóa`:""}.`:"";
+    const wmTxt=!auto?"":!nScan?" Chưa dò được watermark (thiếu mạng hoặc trình duyệt chưa hỗ trợ), ảnh để nguyên.":
+      ` Watermark: đã xóa ${wReg} chỗ trên ${wImg} ảnh${wErr?`, ${wErr} ảnh lỗi khi xóa`:""}.${sugg?` Còn ${sugg} chỗ chữ khác (in trên sản phẩm, nhãn treo, biển hiệu…) được giữ nguyên; muốn xóa thì mở ảnh, chọn Tô để xóa chữ, bấm Tìm chữ trên ảnh.`:""}`;
     const cropTxt=nPeople?` Cắt khung giữ trọn người mẫu ở ${nPeople} ảnh${nPad?` (${nPad} ảnh được nới nền hai bên để không cắt mất người)`:""}.`:"";
-    return `Đã tạo ${nNew} sản phẩm${nUpd?`, cập nhật ${nUpd} sản phẩm`:""} từ ${ok} ảnh.${nHid?` ${nHid} món chưa có giá đang để ẩn.`:""}${wmTxt}${cropTxt} Xem lại rồi bấm Lưu để khách thấy.`},wm?2:3);
+    return `Đã tạo ${nNew} sản phẩm${nUpd?`, cập nhật ${nUpd} sản phẩm`:""} từ ${ok} ảnh.${nHid?` ${nHid} món chưa có giá đang để ẩn.`:""}${wmTxt}${cropTxt} Xem lại rồi bấm Lưu để khách thấy.`},auto?2:3,pre);
 }
 async function restampAll(){
   const items=[];PRODUCTS.forEach(p=>(p.photos||[]).forEach((ph,i)=>items.push([p.id,i])));
@@ -819,8 +818,8 @@ function admShop(){
   <label for="bsz"><span>Cỡ logo: <span id="bszV">${B.sz}</span>% bề ngang ảnh</span><input type="range" id="bsz" min="18" max="60" step="1" value="${B.sz}"></label></div>
   <p class="opt" style="margin-top:12px"><label class="btn ghost sm2" for="logoFile">Đổi logo</label>${MEDIA.logo?'<button class="btn ghost sm2" data-a="logoreset">Dùng logo gốc</button>':""}<button class="btn sm2" data-a="restamp"${nph?"":" disabled"}>Gán lại logo cho ${nph} ảnh</button></p>
   <p class="sm mute">Đổi kiểu, cỡ hoặc logo chỉ áp dụng cho ảnh mới. Bấm Gán lại để áp dụng cho ảnh đã có. Logo nên là file PNG nền trong suốt.</p>
-  <h2 class="asec">Mẫu xóa watermark</h2><p class="sub">Mỗi nhà sỉ một mẫu. Tạo và chọn mẫu trong Nhập hàng loạt.</p>
-  ${DB.wm.length?DB.wm.map((w,i)=>`<div class="vrow wmrow"><span><b>${esc(w.name)}</b> <span class="mute sm">${esc(wmDesc(w))}</span></span><button class="lnk" data-a="wmdel" data-i="${i}">Xóa mẫu</button></div>`).join(""):'<p class="sm mute">Chưa có mẫu nào.</p>'}
+  ${DB.wm.length?`<h2 class="asec">Mẫu xóa watermark cũ</h2><p class="sub">Không còn dùng: trang giờ tự tìm watermark trên từng ảnh khi nhập hàng loạt. Xóa các mẫu này để giải phóng kho ảnh.</p>
+  ${DB.wm.map((w,i)=>`<div class="vrow wmrow"><span><b>${esc(w.name)}</b></span><button class="lnk" data-a="wmdel" data-i="${i}">Xóa mẫu</button></div>`).join("")}`:""}
   <h2 class="asec">Kho ảnh</h2><p class="sm" id="stInfo">Đang kiểm tra…</p><p><button class="btn ghost sm2" data-a="clean" id="cleanB" hidden></button></p>
   <h2 class="asec">Ảnh bìa</h2><div class="covprev">${MEDIA.cover?`<img src="${MEDIA.cover}" alt="Ảnh bìa hiện tại">`:""}</div><p style="margin-top:10px"><label class="btn ghost sm2" for="covFile">Đổi ảnh bìa</label></p><p class="sm mute">Ảnh ngang, rộng từ 1400 px trở lên là đẹp nhất.</p>
   <h2 class="asec">Sao lưu</h2><p class="sm mute">Sao chép toàn bộ dữ liệu cửa hàng, không gồm ảnh, để lưu lại.</p><button class="btn ghost sm2" data-a="copydata">Sao chép dữ liệu</button><textarea class="out" id="dataOut" hidden readonly aria-label="Dữ liệu cửa hàng"></textarea>`;
@@ -892,12 +891,17 @@ async function addPhotos(files){
 
 /* ---- chỉnh một ảnh: dời logo, đổi màu, cỡ, tô xóa chữ ---- */
 let PE=null,pvq=0;
-function phDraw(){if(!PE||!PE.o)return;const c=$("#pvC");stampTo(PE.o,PE.m,c);if(PE.masked){const x=c.getContext("2d");x.save();x.globalAlpha=.5;x.drawImage(PE.mask,0,0);x.restore()}}
+function phDraw(){if(!PE||!PE.o)return;const c=$("#pvC"),x=c.getContext("2d");
+  /* chế độ tô xóa: hiện ảnh chưa gán logo để thấy đúng chỗ cần xóa */
+  if(PE.mode==="erase")x.drawImage(PE.o,0,0,OW,OH);else stampTo(PE.o,PE.m,c);
+  if(PE.masked){x.save();x.globalAlpha=.5;x.drawImage(PE.mask,0,0);x.restore()}
+  /* chỗ chữ khác trang tìm thấy nhưng không tự tô (in trên sản phẩm, nhãn treo…): khoanh vàng */
+  if(PE.mode==="erase"&&PE.hints&&PE.hints.length){x.save();x.strokeStyle="#f2b705";x.lineWidth=3;x.setLineDash([8,5]);for(const r of PE.hints)x.strokeRect(r.x+1.5,r.y+1.5,r.w-3,r.h-3);x.restore()}}
 const reqDraw=()=>{if(pvq)return;pvq=requestAnimationFrame(()=>{pvq=0;phDraw()})};
 function phUI(){
   if(!PE)return;const er=PE.mode==="erase";
   $$("#phMode .o").forEach(b=>b.setAttribute("aria-pressed",b.dataset.v===PE.mode));$("#phMove").hidden=er;$("#phErase").hidden=!er;
-  $("#phHint").textContent=er?"Tô phủ lên chữ cần xóa (tô rộng hơn chữ một chút cũng được), rồi bấm Xóa chữ trong vùng tô. Trang tự dò đúng nét chữ, phần nền trong vùng tô giữ nguyên. Ảnh của nhà sỉ có nhiều ảnh thì dùng mẫu xóa watermark khi nhập hàng loạt sẽ chính xác hơn.":"Chạm hoặc kéo trên ảnh để đặt logo.";
+  $("#phHint").textContent=er?"Bấm Tìm chữ trên ảnh để trang tự tô các watermark, hoặc tự tô phủ lên chữ cần xóa (tô rộng hơn chữ một chút cũng được), rồi bấm Xóa chữ trong vùng tô. Trang chỉ xóa đúng nét chữ trong vùng tô, phần nền giữ nguyên. Chỗ khoanh vàng là chữ khác trong ảnh (in trên sản phẩm, nhãn treo…), tô lên nếu muốn xóa.":"Chạm hoặc kéo trên ảnh để đặt logo.";
   $("#phVar").innerHTML=["","o","l","d"].map(v=>`<button class="o" data-a="phvar" data-v="${v}" aria-pressed="${(PE.m.vm||"")===v}">${VNAME[v]}</button>`).join("");
   $("#phSz").value=Math.round(PE.m.w*100);$("#phUndo").hidden=!PE.undo;$("#phMain").hidden=!PE.i;$("#phDel").textContent=PE.del?"Bấm lần nữa để bỏ ảnh":"Bỏ ảnh này";
   $("#phDone").textContent="Xong";$("#phDone").disabled=false;
@@ -929,7 +933,7 @@ async function phDone(){
 /* ---------- điều khiển ---------- */
 const openSheet=()=>{const s=$(".sheet.on");return s?s.id:""};
 function show(id){$$(".sheet").forEach(s=>s.classList.toggle("on",s.id===id));$("#veil").classList.add("on");document.body.style.overflow="hidden"}
-function closeAll(){$$(".sheet").forEach(s=>s.classList.remove("on"));$("#veil").classList.remove("on");document.body.style.overflow="";ed=null;PE=null;WE=null;if(IMP){impThumbs();IMP=null}}
+function closeAll(){$$(".sheet").forEach(s=>s.classList.remove("on"));$("#veil").classList.remove("on");document.body.style.overflow="";ed=null;PE=null;if(IMP){impThumbs();IMP=null}}
 const busy=()=>{if(JOB&&!JOB.end){toast("Đang xử lý ảnh hàng loạt, chờ xong đã");return true}return false};
 const ACT={
   cat(d){cat=d.c;lim=PAGE;$$("#chips .chip").forEach(c=>c.setAttribute("aria-pressed",c.dataset.c===cat));render()},
@@ -949,7 +953,7 @@ const ACT={
   sz(){ACT.chat();ask("Tư vấn size")},
   look(d){const l=LOOKS[+d.i];if(!l)return;l.ids.forEach((id,j)=>add(id,0,$("#lk"+d.i+"_"+j).value,1));drawCart();show("cart");toast("Đã thêm cả bộ vào giỏ")},
   fav(){closeAll();ACT.cat({c:"Yêu thích"});$("#shop").scrollIntoView()},
-  close(){if(openSheet()==="phed")return ACT.phclose();if(openSheet()==="wmed")return ACT.wmclose();if(pend&&openSheet()==="ed")return toast("Đang gán logo cho ảnh, chờ xong rồi đóng");closeAll()},top(){closeAll();scrollTo({top:0})},
+  close(){if(openSheet()==="phed")return ACT.phclose();if(pend&&openSheet()==="ed")return toast("Đang gán logo cho ảnh, chờ xong rồi đóng");closeAll()},top(){closeAll();scrollTo({top:0})},
   /* quản trị */
   adm(){location.hash="quan-tri"},shopview(){location.hash="cua-hang"},
   atab(d){atab=d.t;drawAdmin();scrollTo(0,0)},
@@ -979,7 +983,7 @@ const ACT={
   phedit(d){phOpen(+d.i)},
   phclose(){PE=null;show("ed")},
   phdone(){phDone()},
-  phmode(d){if(!PE||!PE.o)return;PE.mode=d.v;phUI()},
+  phmode(d){if(!PE||!PE.o)return;PE.mode=d.v;phUI();phDraw()},
   phvar(d){if(!PE||!PE.o)return;PE.m.vm=d.v;if(!d.v)fixVariant(PE.A,PE.m);PE.mc=true;phUI();phDraw()},
   phalt(){if(!PE||!PE.o||!PE.alts.length)return;PE.ai=(PE.ai+1)%PE.alts.length;const a=PE.alts[PE.ai];PE.m=Object.assign({},a,{vm:PE.m.vm});PE.mc=true;phUI();phDraw()},
   /* xóa chữ trong vùng tô: trang dò đúng nét chữ trong vùng (không xóa cả vùng), tính ngược hoặc để AI vẽ lại đúng các nét đó */
@@ -991,10 +995,26 @@ const ACT={
     const md=c2d(P0.mask).getImageData(0,0,OW,OH).data,br=new Uint8Array(OW*OH);for(let i=0;i<br.length;i++)br[i]=md[i*4+3]>16?1:0;
     let r=null;try{r=await F.removeBrush(P0.o,br)}catch(e){r=null}
     P0.busy=false;b.disabled=false;b.textContent="Xóa chữ trong vùng tô";if(PE!==P0)return;
-    if(!r||!r.changed){toast(r?"Không thấy nét chữ nào khác nền trong vùng tô. Tô sát chữ hơn rồi thử lại.":"Có lỗi khi xóa, thử lại.");return}
+    if(!r||!r.changed){toast(r?"Vùng tô trống, tô lên chữ cần xóa rồi thử lại.":"Có lỗi khi xóa, thử lại.");return}
     P0.undo=u;P0.mask.getContext("2d").clearRect(0,0,OW,OH);P0.masked=false;P0.oc=true;P0.A=analyze(P0.o);
+    if(P0.hints)P0.hints=P0.hints.filter(h=>{for(let y=h.y;y<h.y+h.h;y+=2)for(let x=h.x;x<h.x+h.w;x+=2)if(br[y*OW+x])return false;return true});
     if(P0.m.a){P0.alts=suggest(P0.A,P0.m.st,Math.round(P0.m.w*100));P0.m=Object.assign({},P0.alts[0],{vm:P0.m.vm});P0.ai=0}else fixVariant(P0.A,P0.m);P0.mc=true;phUI();phDraw();
-    toast(r.how==="ai"?"Đã xóa đúng các nét chữ, phần chữ đặc do AI vẽ lại":"Đã xóa đúng các nét chữ trong vùng tô")},
+    toast(r.mode==="strokes"?"Đã xóa đúng các nét chữ trong vùng tô, nền do AI vẽ lại":"Không thấy nét chữ rõ nên đã xóa cả vùng tô, nền do AI vẽ lại")},
+  /* tự tìm chữ, ký hiệu chèn trên ảnh: watermark chắc chắn thì tô sẵn, chữ khác thì khoanh vàng */
+  async phfind(){if(!PE||!PE.o||PE.busy)return;const P0=PE,b=$("#phFindB");P0.busy=true;b.disabled=true;b.textContent="Đang tìm…";
+    const F=await tools();let s=null;
+    if(F&&PE===P0){try{s=await F.findWm(P0.o,await F.people(P0.o))}catch(e){s=null}}
+    P0.busy=false;b.disabled=false;b.textContent="Tìm chữ trên ảnh";if(PE!==P0)return;
+    if(!s)return toast(F?"Chưa dò được chữ trên ảnh này (cần mạng để tải bộ dò chữ lần đầu).":"Chưa tải được công cụ. Kiểm tra mạng rồi thử lại.");
+    const A=s.R.filter(r=>r.dec==="auto"),G=s.R.filter(r=>r.dec==="goiy");
+    if(A.length){const g=P0.mask.getContext("2d"),im=g.getImageData(0,0,OW,OH);
+      for(const r of A)for(let y=0;y<r.h;y++)for(let x=0;x<r.w;x++){if(!r.M[y*r.w+x])continue;const X=r.X0+x,Y=r.Y0+y;if(X>=OW||Y>=OH)continue;const j=(Y*OW+X)*4;im.data[j]=214;im.data[j+1]=41;im.data[j+2]=62;im.data[j+3]=255}
+      g.putImageData(im,0,0);P0.masked=true}
+    P0.hints=G.map(r=>{let x0=r.w,y0=r.h,x1=-1,y1=-1;for(let y=0;y<r.h;y++)for(let x=0;x<r.w;x++)if(r.M[y*r.w+x]){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}
+      return x1<0?null:{x:Math.max(0,r.X0+x0-6),y:Math.max(0,r.Y0+y0-6),w:x1-x0+13,h:y1-y0+13}}).filter(Boolean);
+    phDraw();
+    toast(A.length?`Đã tô ${A.length} chỗ watermark, xem lại rồi bấm Xóa chữ trong vùng tô.${G.length?` ${G.length} chỗ chữ khác được khoanh vàng, tô lên nếu muốn xóa.`:""}`
+      :G.length?`Không thấy watermark chắc chắn. ${G.length} chỗ chữ khác được khoanh vàng, tô lên nếu muốn xóa.`:"Không thấy chữ hay ký hiệu nào chèn trên ảnh.")},
   phmaskx(){if(!PE||!PE.o)return;PE.mask.getContext("2d").clearRect(0,0,OW,OH);PE.masked=false;phDraw()},
   phundo(){if(!PE||!PE.undo)return;PE.o=PE.undo;PE.undo=null;PE.A=analyze(PE.o);fixVariant(PE.A,PE.m);phUI();phDraw()},
   phmain(){if(!PE||!PE.i)return;const a=ed.photos.splice(PE.i,1)[0];ed.photos.unshift(a);PE.i=0;phUI();drawPhotos();toast("Đã đặt làm ảnh chính")},
@@ -1004,14 +1024,6 @@ const ACT={
   impsheetx(){if(!IMP)return;IMP.table=null;IMP.tname="";IMP.err="";IMP.paste="";$("#impPaste").value="";updImp()},
   impmore(){if(!IMP)return;IMP.lim+=60;updImp()},
   impgo(){impGo()},
-  wmnew(d){wmOpen(!!d.e)},
-  wmclose(){if(WE&&WE.busy)return toast("Đang xử lý, chờ một chút");WE=null;if(IMP){show("imp");updImp()}else closeAll()},
-  wmauto(){wmAuto()},
-  wmtest(){if(!WE||WE.busy)return;if(WE.test){WE.test=false;wmUI();wmDraw()}else wmTestView()},
-  wmnext(){if(!WE||WE.busy||WE.files.length<2)return;WE.fi=(WE.fi+1)%WE.files.length;wmLoad()},
-  wmmode(d){if(!WE||WE.busy)return;WE.mode=d.v;WE.test=false;wmUI();wmDraw()},
-  wmclr(){if(!WE||WE.busy)return;[WE.add,WE.cut].forEach(c=>c&&c.getContext("2d").clearRect(0,0,c.width,c.height));WE.painted=false;wmUI();wmDraw()},
-  wmsave(){wmSave()},
   wmdel(d){const w=DB.wm[+d.i];if(!w)return;DB.wm.splice(+d.i,1);touch();drawAdmin();toast("Đã xóa mẫu "+w.name)},
   jobstop(){if(JOB&&!JOB.end){JOB.stop=true;jobUI();toast("Sẽ dừng sau các ảnh đang làm dở")}},
   jobok(){JOB=null;jobUI()},
@@ -1040,112 +1052,6 @@ document.addEventListener("input",e=>{
   else if(t.id==="bsz"){$("#bszV").textContent=t.value}
   else if(t.id==="phSz"&&PE&&PE.o){PE.m.w=+t.value/100;clampM(PE.m);if(!PE.m.vm)fixVariant(PE.A,PE.m);PE.mc=true;reqDraw()}
 });
-/* ---------- mẫu xóa watermark theo nhà sỉ ----------
-   Trang so nhiều ảnh của cùng nhà sỉ để học CHÍNH XÁC từng điểm watermark (độ đục và màu), xem src/imgtools.js.
-   Kết quả tô đỏ lên ảnh (đậm nhạt theo độ đục). Chủ shop có thể tô chỗ bị sót hoặc chỗ nhận nhầm rồi tìm lại,
-   xem thử trước/sau ở cỡ phóng to, rồi lưu. Mẫu lưu thành một ảnh PNG trong kho ảnh, dữ liệu cửa hàng chỉ giữ đường dẫn. */
-const wmById=id=>DB.wm.find(w=>w.id===id);
-const wmDesc=w=>w.v===2?`học từ ${w.n||"nhiều"} ảnh`:`mẫu cũ, ${(w.r||[]).length} khung`;
-const wmPick=(fs,n)=>{if(fs.length<=n)return fs.slice();const o=[];for(let i=0;i<n;i++)o.push(fs[Math.floor(i*fs.length/n)]);return o};
-async function wmOpen(edit){
-  if(!IMP)return;const w=edit?wmById(IMP.wm):null;
-  if(!IMP.files.length&&!w)return toast("Chọn ảnh của nhà sỉ đó ở mục 1 trước");
-  WE={files:wmPick(IMP.files,40),fi:0,id:w?w.id:"",old:w&&!w.v,tpl:null,meta:null,n:0,test:false,base:null,view:null,mode:"view",add:null,cut:null,painted:false,msg:"",busy:false,prog:0,last:null,drag:false};
-  $("#wmName").value=w?w.name:"";show("wmed");$("#wmB").scrollTop=0;wmUI();
-  if(w&&w.v===2){try{WE.tpl=await wmTpl(w);WE.meta=w;WE.n=w.n||0;WE.msg=`Mẫu đã lưu, học từ ${w.n||"nhiều"} ảnh.`}catch(e){WE.msg="Chưa đọc được mẫu đã lưu."}}
-  else if(WE.old)WE.msg="Mẫu cũ dạng khung chữ nhật. Trang sẽ tìm lại chính xác từng nét từ các ảnh đã chọn.";
-  await wmLoad();
-  if(WE&&!WE.tpl&&WE.files.length)wmAuto();
-}
-/* ảnh xem trước (rộng 800) và hai lớp tô sửa cùng cỡ */
-async function wmLoad(){
-  const W0=WE;if(!W0)return;W0.view=null;W0.test=false;
-  if(!W0.files.length){W0.base=null;return wmUI()}
-  let b;try{b=await decode(W0.files[W0.fi])}catch(e){W0.msg="Không đọc được ảnh này.";return wmUI()}
-  if(WE!==W0){if(b.close)b.close();return}
-  const iw=b.naturalWidth||b.width,ih=b.naturalHeight||b.height,cw=800,ch=Math.max(200,Math.min(2000,Math.round(cw*ih/iw))),c=cnv(cw,ch),x=c2d(c);
-  x.imageSmoothingQuality="high";x.drawImage(b,0,0,cw,ch);if(b.close)b.close();
-  W0.base=c;W0.iw=iw;W0.ih=ih;
-  if(!W0.add||W0.add.width!==cw||W0.add.height!==ch){W0.add=cnv(cw,ch);W0.cut=cnv(cw,ch);W0.painted=false}
-  const C=$("#wmC");C.width=cw;C.height=ch;wmUI();wmDraw();
-}
-function wmDraw(){
-  if(!WE||!WE.base)return;const C=$("#wmC"),x=C.getContext("2d"),W=C.width,H=C.height;
-  if(WE.test&&WE.view){C.width=WE.view.width;C.height=WE.view.height;C.getContext("2d").drawImage(WE.view,0,0);return}
-  if(C.width!==WE.base.width||C.height!==WE.base.height){C.width=WE.base.width;C.height=WE.base.height}
-  x.drawImage(WE.base,0,0);
-  if(WE.tpl&&window.FAIMG)FAIMG.overlayPreview(C,WE.tpl);
-  if(WE.painted){x.save();x.globalAlpha=.45;x.drawImage(WE.add,0,0);x.drawImage(WE.cut,0,0);x.restore()}
-}
-function wmUI(){
-  if(!WE)return;const n=WE.files.length,bar=$("#wmBar");
-  bar.hidden=!WE.busy;bar.firstElementChild.style.width=Math.round((WE.prog||0)*100)+"%";
-  let s=WE.msg||"";
-  if(!WE.busy&&!WE.tpl&&!s)s=n?"Chưa có mẫu.":"Chọn ảnh của nhà sỉ ở mục 1 để trang tìm watermark.";
-  if(!WE.busy&&WE.tpl&&!WE.test)s+=(s?" ":"")+"Chỗ tô đỏ là watermark trang tìm được (đậm là đặc, nhạt là mờ). Bấm Ảnh khác để kiểm tra, Xem thử để so trước và sau.";
-  if(n&&n<10&&!WE.busy)s+=` Đang có ${n} ảnh. Từ 10 ảnh trở lên trang tìm chính xác hơn.`;
-  $("#wmS").textContent=s;
-  $("#wmTest").textContent=WE.test?"Quay lại xem chỗ tìm được":"Xem thử sau khi xóa";$("#wmTest").disabled=WE.busy||!WE.tpl||!n;
-  const nx=$("#wmNext");nx.hidden=n<2;nx.textContent=`Ảnh khác (${WE.fi+1}/${n})`;nx.disabled=WE.busy;
-  $$("#wmTools .o").forEach(b=>{b.setAttribute("aria-pressed",b.dataset.v===WE.mode);b.disabled=WE.busy||!n});
-  $("#wmRe").disabled=WE.busy||n<5;$("#wmRe").textContent=WE.painted?"Tìm lại theo chỗ đã tô":"Tìm lại";$("#wmClr").hidden=!WE.painted;
-  $("#wmC").style.cursor=WE.mode==="view"?"default":"crosshair";
-}
-/* hai lớp tô (cỡ ảnh xem trước) -> mặt nạ ở cỡ ảnh gốc mà trang học */
-function wmMask(c){if(!WE.painted)return null;const d=c2d(c).getImageData(0,0,c.width,c.height).data;let any=false;for(let i=3;i<d.length;i+=4)if(d[i]>40){any=true;break}return any?c:null}
-async function wmAuto(){
-  const W0=WE;if(!W0||W0.busy)return;
-  if(W0.files.length<5){W0.msg="Cần ít nhất 5 ảnh của cùng nhà sỉ (nên từ 10 ảnh) để trang tìm chính xác.";return wmUI()}
-  const F=await tools();if(!F){W0.msg="Chưa tải được công cụ tìm watermark. Kiểm tra mạng rồi thử lại.";return wmUI()}
-  W0.busy=true;W0.test=false;W0.prog=0;W0.msg="Đang so các ảnh để tìm watermark…";wmUI();wmDraw();
-  let r;try{r=await F.learnTemplate(W0.files,{addC:wmMask(W0.add),cutC:wmMask(W0.cut),onProgress:(t,p)=>{if(WE!==W0)return;W0.prog=p;W0.msg=t+"…";wmUI()}})}catch(e){r={ok:false,code:"err"}}
-  if(WE!==W0)return;W0.busy=false;W0.view=null;
-  if(r.ok){W0.tpl=r.tpl;W0.n=r.n;W0.meta=null;const px=r.tpl.a.reduce((s,a)=>s+(a>0),0);
-    W0.msg=`Đã so ${r.n} ảnh cùng khổ ${r.rw}×${r.rh}, tìm thấy watermark gồm ${px.toLocaleString("vi-VN")} điểm ảnh.`}
-  else W0.msg=r.code==="few"?`Cần ít nhất ${r.need||5} ảnh cùng khổ của một nhà sỉ, đang có ${r.n}.`:r.code==="none"?`Đã so ${r.n} ảnh nhưng không thấy dấu nào lặp lại đúng một chỗ. Có thể nhà sỉ đặt watermark mỗi ảnh một chỗ: hãy xóa tay từng ảnh trong khung Chỉnh ảnh.`:"Có lỗi khi tìm watermark, thử lại.";
-  wmUI();wmDraw();
-}
-/* xem thử: vùng watermark của ảnh đang xem ở cỡ thật, trên là trước, dưới là sau khi xóa */
-async function wmTestView(){
-  const W0=WE;if(!W0||!W0.tpl||W0.busy)return;const F=await tools();if(!F)return;
-  W0.busy=true;W0.msg="Đang xóa thử trên ảnh này…";wmUI();
-  try{const b=await decode(W0.files[W0.fi]),iw=b.naturalWidth||b.width,ih=b.naturalHeight||b.height,k=Math.min(1,3200/Math.max(iw,ih)),c=cnv(Math.round(iw*k),Math.round(ih*k));
-    c2d(c).drawImage(b,0,0,c.width,c.height);if(b.close)b.close();const before=cnv(c.width,c.height);before.getContext("2d").drawImage(c,0,0);
-    const T=W0.tpl,r=await F.applyTemplate(c,T);
-    const sx=c.width/T.rw,sy=c.height/T.rh,m=24,x0=Math.max(0,Math.floor(T.x*sx)-m),y0=Math.max(0,Math.floor(T.y*sy)-m),x1=Math.min(c.width,Math.ceil((T.x+T.w)*sx)+m),y1=Math.min(c.height,Math.ceil((T.y+T.h)*sy)+m);
-    const bw=x1-x0,bh=y1-y0,z=Math.min(800/bw,3),vw=Math.round(bw*z),vh=Math.round(bh*z),v=cnv(vw,vh*2+6),vx=v.getContext("2d");
-    vx.fillStyle="#c9a57a";vx.fillRect(0,0,vw,vh*2+6);vx.imageSmoothingQuality="high";vx.drawImage(before,x0,y0,bw,bh,0,0,vw,vh);vx.drawImage(c,x0,y0,bw,bh,0,vh+6,vw,vh);
-    if(WE!==W0)return;W0.view=v;W0.test=true;
-    W0.msg=r.found?`Trên: trước. Dưới: sau khi xóa${r.how==="ai"?" (phần watermark đặc do AI vẽ lại)":""}. Phóng to ${z.toFixed(1).replace(".",",")} lần.`:"Ảnh này không thấy watermark của mẫu, khi nhập hàng sẽ để nguyên ảnh.";
-  }catch(e){if(WE===W0)W0.msg="Chưa xóa thử được ảnh này."}
-  if(WE!==W0)return;W0.busy=false;wmUI();wmDraw();
-}
-async function wmSave(){
-  if(!WE||!IMP||WE.busy)return;if(!WE.tpl)return toast("Chưa có mẫu. Chờ trang tìm xong watermark");
-  const name=$("#wmName").value.trim().slice(0,40)||"Nhà sỉ "+(DB.wm.length+1);let w=WE.id&&wmById(WE.id);
-  if(!w&&DB.wm.length>=30)return toast("Tối đa 30 mẫu, hãy xóa bớt mẫu cũ");
-  let meta=WE.meta;
-  if(!meta){const F=await tools();if(!F)return toast("Chưa tải được công cụ, thử lại");WE.busy=true;WE.msg="Đang lưu mẫu…";wmUI();
-    try{const T=WE.tpl,blob=await new Promise((ok,no)=>F.tplToCanvas(T).toBlob(b=>b?ok(b):no({code:"encode"}),"image/png")),m=await putPng(blob);
-      meta={v:2,m,rw:T.rw,rh:T.rh,x:T.x,y:T.y,w:T.w,h:T.h,n:WE.n||0};WMT.set((w?w.id:"")+"|"+m,Promise.resolve(T))}
-    catch(e){WE.busy=false;WE.msg="Chưa lưu được mẫu: "+errText(e);return wmUI()}
-    WE.busy=false}
-  if(w){Object.keys(w).forEach(k=>{if(k!=="id")delete w[k]});Object.assign(w,{name},meta)}
-  else{w=Object.assign({id:"w"+Date.now().toString(36),name},meta);DB.wm.push(w)}
-  WMT.set(w.id+"|"+w.m,Promise.resolve(WE.tpl));
-  IMP.wm=w.id;ls.set("fa_wm",w.id);WE=null;touch();show("imp");updImp();toast("Đã lưu mẫu "+name);
-}
-/* tô sửa trên ảnh xem trước: xanh = chỗ bị sót (trang tìm kỹ hơn ở đó), xanh dương = chỗ nhận nhầm (trang bỏ qua) */
-const wc=$("#wmC");
-function wmPaint(e,first){
-  const r=wc.getBoundingClientRect(),x=(e.clientX-r.left)/r.width*WE.base.width,y=(e.clientY-r.top)/r.height*WE.base.height,c=WE.mode==="add"?WE.add:WE.cut,g=c.getContext("2d"),bw=Math.max(10,WE.base.width*.035);
-  g.strokeStyle=g.fillStyle=WE.mode==="add"?"#2fbf71":"#2f6fdf";g.lineCap="round";g.lineJoin="round";g.lineWidth=bw;
-  if(WE.last&&!first){g.beginPath();g.moveTo(WE.last[0],WE.last[1]);g.lineTo(x,y);g.stroke()}else{g.beginPath();g.arc(x,y,bw/2,0,Math.PI*2);g.fill()}
-  WE.last=[x,y];WE.painted=true;wmDraw();
-}
-wc.addEventListener("pointerdown",e=>{if(!WE||!WE.base||WE.busy||WE.mode==="view"||WE.test)return;e.preventDefault();try{wc.setPointerCapture(e.pointerId)}catch(_){}WE.drag=true;WE.last=null;wmPaint(e,true)});
-wc.addEventListener("pointermove",e=>{if(WE&&WE.drag)wmPaint(e,false)});
-["pointerup","pointercancel"].forEach(t=>wc.addEventListener(t,()=>{if(!WE||!WE.drag)return;WE.drag=false;WE.last=null;wmUI()}));
 const pv=$("#pvC");
 pv.addEventListener("pointerdown",e=>{if(!PE||!PE.o)return;e.preventDefault();try{pv.setPointerCapture(e.pointerId)}catch(_){}PE.drag=true;PE.last=null;phPoint(e,true)});
 pv.addEventListener("pointermove",e=>{if(PE&&PE.o&&PE.drag)phPoint(e,false)});
@@ -1153,7 +1059,7 @@ pv.addEventListener("pointermove",e=>{if(PE&&PE.o&&PE.drag)phPoint(e,false)});
 document.addEventListener("change",e=>{
   const t=e.target,fs=t.files?[...t.files]:[],f=fs[0];
   if(t.id==="phFiles"){t.value="";if(fs.length){readEd();addPhotos(fs)}return}
-  if(t.id==="impWm"){if(IMP){IMP.wm=t.value;ls.set("fa_wm",t.value);updImp()}return}
+  if(t.id==="impAuto"){if(IMP){IMP.auto=t.checked;ls.set("fa_wmauto",t.checked?"1":"0");updImp()}return}
   if(t.id==="impFiles"||t.id==="impDir"){t.value="";if(IMP){IMP.files=fs.filter(isImg);IMP.lim=60;updImp();if(fs.length&&!IMP.files.length)toast("Không có file ảnh nào trong lựa chọn này")}return}
   if(t.id==="impSheet"){t.value="";if(!IMP||!f)return;(async()=>{try{const rows=await readSheetFile(f),r=readTable(rows);if(!IMP)return;IMP.err=r.err||"";IMP.table=r.err?null:r;IMP.tname=f.name;IMP.paste="";$("#impPaste").value=""}catch(e){if(IMP){IMP.err=e&&e.code==="xlsx"?"Chưa mở được file Excel. Thử lưu bảng thành CSV, hoặc dán bảng vào ô bên dưới.":"Chưa đọc được file này.";IMP.table=null}}updImp()})();return}
   if(t.id==="covFile"||t.id==="logoFile"){

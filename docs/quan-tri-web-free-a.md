@@ -57,36 +57,38 @@ Quy tắc khác:
 > Quy trình chuẩn bị hàng FREE.A từ Zalo. Chỉ đọc, không đăng bài, không nhắn tin, không xóa gì trên Zalo.
 > 1. Mở chat.zalo.me đang đăng nhập sẵn trong Chrome. Chưa đăng nhập thì dừng và báo tôi.
 > 2. Đọc Nhật ký. Mỗi bài đăng có ảnh quần áo là một sản phẩm. Đánh mã theo thứ tự SP001, SP002…
-> 3. Lưu ảnh của mỗi bài vào D:\Feelia\nhap-hang\<tên nhà sỉ>\ với tên SP001-1.jpg, SP001-2.jpg… đúng mã của bài đó. Mỗi nhà sỉ một thư mục riêng, để dùng đúng mẫu xóa watermark.
+> 3. Lưu ảnh của mỗi bài vào D:\Feelia\nhap-hang\<tên nhà sỉ>\ với tên SP001-1.jpg, SP001-2.jpg… đúng mã của bài đó. Mỗi nhà sỉ một thư mục riêng: nhập cùng lúc nhiều ảnh của một nhà sỉ thì trang so các ảnh với nhau, xóa watermark chính xác hơn.
 > 4. Tạo D:\Feelia\nhap-hang\bang-gia.csv, cột: Mã, Tên, Giá, Giá giảm, Size, Màu, Danh mục, Mô tả. Lấy giá, size, màu từ chữ trong bài. Không có thì để trống, không tự đoán giá.
 > 5. Báo lại: số bài, số ảnh, những mã còn thiếu giá, ảnh của nhà sỉ nào.
 >
-> Sau đó chủ shop mở Quản trị, Nhập hàng loạt, chọn ảnh của từng nhà sỉ và file bang-gia.csv, chọn mẫu xóa watermark của nhà sỉ đó, xem trước rồi bấm nút.
+> Sau đó chủ shop mở Quản trị, Nhập hàng loạt, chọn ảnh của từng nhà sỉ và file bang-gia.csv, để bật ô "Tự tìm và xóa watermark", xem trước rồi bấm nút.
 
-## 4b. Xóa watermark có sẵn theo mẫu nhà sỉ
+## 4b. Tự tìm và xóa watermark có sẵn
 
 Chủ shop xác nhận (15/11/2026): ảnh lấy từ các cửa hàng sỉ mà shop nhập hàng, đã được họ đồng ý cho dùng. Lưu ý đã báo chủ shop: được dùng ảnh chưa chắc là được xóa watermark, nên ưu tiên xin nhà sỉ bộ ảnh gốc không logo.
 
-### Cách làm (viết lại 20/11/2026, mã ở `src/imgtools.js`)
+### Cách làm (viết lại 26/11/2026, mã ở `src/imgtools.js`)
 
-Bản cũ khoanh khung chữ nhật rồi lấp cả khung, làm mất chi tiết áo và đôi khi chọn nhầm vùng. Bản mới:
+Bản 20/11 học "mẫu" bằng cách so nhiều ảnh: điểm nào giống nhau trên mọi ảnh thì coi là watermark. Với ảnh thật của nhà sỉ (nhiều ảnh chụp cùng một buổi, cùng phông, cùng người mẫu) thì cả phông nền và người mẫu cũng giống nhau, nên trang tô đỏ khắp ảnh và xóa hỏng. Bản mới tìm trên **từng ảnh**, chỉ coi chữ, ký hiệu, nhãn **chèn thêm** là watermark:
 
-1. **Học mẫu từ nhiều ảnh của cùng nhà sỉ** (ít nhất 5, nên từ 10 ảnh, cùng khổ). Watermark là thứ duy nhất giống hệt nhau trên mọi ảnh, nên trang tính được độ đục (alpha) và màu của watermark **tại từng điểm ảnh**: so phần tần số cao của các ảnh để tìm chỗ có watermark, đoán nền bên dưới từ các điểm xung quanh, rồi hồi quy bền trên tất cả ảnh. Hai lượt: lượt đầu vùng rộng để tìm đủ cả bóng đổ, quầng sáng; lượt hai ôm sát nét để alpha không bị lệch.
-2. **Chống báo nhầm**: một điểm chỉ được coi là watermark khi có ý nghĩa thống kê (ít ảnh thì ngưỡng khắt khe hơn), nằm trong một cụm thành nét, và xuất hiện trên gần như **từng** ảnh (nét nền studio lặp lại ở vài ảnh sẽ bị loại).
-3. **Xóa**: chỗ watermark mờ được tính ngược phép trộn `ảnh = alpha*màu + (1-alpha)*gốc` để lấy lại đúng màu ảnh gốc (không vẽ đè). Chỗ watermark gần như đặc hoặc bị cháy sáng (không còn thông tin gốc), cùng viền 2 điểm quanh đó, do AI vẽ lại: mô hình MI-GAN (Picsart AI Research, giấy phép MIT, 28 MB) chạy ngay trong trình duyệt, tải một lần, có kiểm tra mã băm SHA-256. Không tải được AI thì dùng vá mảng PatchMatch.
-4. **Từng ảnh khi nhập**: trang tự dời mẫu tới ±2 điểm ảnh cho khớp, và kiểm tra ảnh có đúng watermark đó không (so giả thuyết có/không có watermark). Ảnh không có watermark của mẫu thì để nguyên.
-5. Mẫu lưu thành một ảnh PNG trong kho ảnh (nửa trái là màu, nửa phải là độ đục), dữ liệu cửa hàng chỉ giữ đường dẫn. Mẫu cũ dạng khung chữ nhật vẫn dùng được (trang dò nét chữ trong từng khung), nhưng nên bấm Sửa mẫu để học lại.
+1. **Dò vùng có chữ** bằng AI PP-OCRv5 (PaddlePaddle, giấy phép Apache 2.0, 4,8 MB) ở hai cỡ ảnh, bắt cả chữ nhỏ lẫn chữ to, chữ viết tay.
+2. **Tách đúng từng nét** trong mỗi vùng: tìm màu chữ (nét chữ là thứ "lạ" so với nền quanh vùng), lấy ruột nét gần đúng màu chữ, đi theo nét mảnh và viền khử răng cưa, thêm quầng làm nét và vệt nén JPEG quanh chữ (tới 6 điểm). Nhãn nền đặc (như mã hàng "Sn177" trên miếng trắng) thì xóa cả miếng nhãn; hình màu dính liền chữ (lá cờ, biểu tượng) xóa cùng chữ. Không xóa cả khung chữ nhật.
+3. **Phân biệt watermark với chữ thật trong ảnh**: watermark có màu "tinh khiết" (trắng hoặc đen gần tuyệt đối, hoặc màu rực đồng đều), mép sắc, nhiều nét rời. Chữ in trên áo, nhãn móc treo, logo trên giày túi, biển hiệu thì màu ngả theo ánh sáng nên được giữ lại. Chữ nằm trên người mẫu cũng giữ lại.
+4. **Nhập nhiều ảnh một lúc**: trang dò hết cả lô trước, rồi ghép các vùng giống hệt nhau giữa các ảnh (cùng một watermark của nhà sỉ, kể cả khi mỗi ảnh đặt một chỗ). Watermark lặp lại được xóa chắc chắn hơn, và trang lấy hình nét chung của cả nhóm: bỏ phần dính vào vật thật ở từng ảnh (chao đèn, khe đá), bù nét mảnh mà ảnh nền rối không bắt được.
+5. **Vẽ lại nền** dưới nét chữ: nền trơn (tường, trời, phông studio) thì nội suy mịn và rắc hạt nhiễu giống ảnh; nền có kết cấu (gạch lát, đá, ren, sàn gỗ) do AI LaMa vẽ lại (Suvorov và cs., WACV 2022, giấy phép Apache 2.0, bản nén 37 MB), giỏi nối tiếp đường thẳng và hoa văn lặp. Không chạy được LaMa thì dùng MI-GAN, cuối cùng là vá mảng PatchMatch.
+6. Mô hình AI chạy ngay trong trình duyệt bằng onnxruntime-web: máy có card đồ họa hỗ trợ WebGPU thì chạy trên card, không thì chạy CPU. Tải một lần từ HuggingFace, có kiểm tra mã băm SHA-256, trình duyệt lưu lại.
 
-Đo trên bộ thử 7 kiểu watermark × 14 ảnh (chữ trắng mờ, có bóng đổ, chữ đen + logo góc, chữ đặc viền đen, logo màu chuyển sắc, chữ lặp chéo kín ảnh, chữ quầng sáng), nén JPEG như Zalo, so với ảnh gốc sạch: vùng watermark đạt 23 đến 33 dB (cách cũ 12 đến 21 dB, nhiều bộ còn tệ hơn để nguyên), sát mức lý tưởng khi biết trước watermark thật (logo màu còn vượt, vì mẫu học từ ảnh thật bắt được cả hiệu ứng nén JPEG); số điểm bị sửa ngoài watermark trên cả 14 ảnh từ 0 đến khoảng 1.500 (cách cũ 300 nghìn đến 3,8 triệu điểm); không ảnh sạch nào bị xóa nhầm. Watermark lặp kín ảnh được nhận ra lưới lặp và lấp cả những đoạn khó thấy. Ảnh bị cắt khác khổ (vuông, cắt bớt) vẫn tự dò ra chỗ watermark.
+Khung Chỉnh ảnh, chế độ Tô để xóa chữ: nút **Tìm chữ trên ảnh** tô sẵn các watermark chắc chắn, khoanh vàng các chỗ chữ khác (để chủ shop tự quyết). Khi tô tay, trang chỉ xóa nét của các dòng chữ trong vùng tô (đèn, cột, vật thật trong vùng tô giữ nguyên); vùng tô không có chữ rõ (logo hình) thì xóa cả vùng tô.
+
+Thử trên 14 ảnh thật của chủ shop (26/11/2026), 4 nhà sỉ: chữ viết tay "Mây" góc trên trái; "SN SHINENY STORE 🇻🇳 5937" chữ đậm góc dưới phải trên sàn gạch kẻ ron; "Y JIA STUDIO 2026 new winter" giữa ảnh, mỗi ảnh một chỗ, đè lên ren; "SIX NICE" chữ có chân trên trời, tường, vòm đá; nhãn mã hàng "Sn183", "Sn177". Kết quả: xóa đủ 33 chỗ watermark trên 14 ảnh, giữ nguyên 16 chỗ chữ khác (chữ "Y·JIA" in trên áo thun, nhãn móc treo, logo Chanel trên giày, biển "A", cúc áo), không đụng tới người mẫu. Ron gạch, vòm đá, ren được vẽ nối liền. Nhập 14 ảnh mất khoảng 53 giây trên máy có card đồ họa (dò cả lô khoảng 20 giây, xóa và vẽ lại khoảng 1 giây mỗi ảnh, còn lại là cắt khung, gán logo, tải lên).
 
 ### Giới hạn
 
-- Watermark phải giống nhau giữa các ảnh (cùng chữ, cùng chỗ theo tỉ lệ khung). Nhà sỉ đặt watermark mỗi ảnh một chỗ thì xóa tay từng ảnh trong khung Chỉnh ảnh.
-- Phần watermark đặc phủ lên chi tiết phức tạp (mặt, hoa văn) do AI vẽ lại nên là phỏng đoán hợp lý, không phải ảnh gốc thật. Ảnh gốc không logo từ nhà sỉ vẫn đẹp nhất.
-- Chữ lặp chéo rất mờ trên nền sáng có thể sót vài đoạn (trên nền sáng gần như không thấy).
-- Ít ảnh (5 đến 9) thì kém chính xác hơn; từ 10 ảnh trở lên mới đạt chất lượng như số đo ở trên.
-- AI vẽ lại cần mạng lần đầu (tải mô hình 28 MB) và chậm hơn: ảnh có watermark đặc mất khoảng 3 đến 6 giây mỗi ảnh.
-- Khi nhập, chỉ chọn ảnh của đúng nhà sỉ ứng với mẫu đang chọn.
+- Phần nền dưới chữ do AI vẽ lại là phỏng đoán hợp lý, không phải ảnh gốc thật. Ảnh gốc không logo từ nhà sỉ vẫn đẹp nhất.
+- Watermark dạng hình thuần (logo không có chữ), chữ rất mờ (độ đục thấp) hoặc chỉ có ở một ảnh và không đủ "tinh khiết" thì trang chỉ khoanh vàng, không tự xóa: mở ảnh, tô lên rồi bấm Xóa chữ trong vùng tô.
+- Chữ in trên sản phẩm mà trắng hoặc đen tuyệt đối, sắc nét, lặp lại y hệt trên nhiều ảnh (ví dụ ảnh trải phẳng một áo thun in chữ chụp cùng góc) có thể bị coi là watermark. Thấy vậy thì nhập lại ảnh đó với ô Tự tìm và xóa watermark tắt.
+- Lần đầu dùng cần mạng để tải khoảng 50 MB mô hình. Máy không có WebGPU thì chạy CPU, chậm hơn: khoảng 5 giây cho mỗi chỗ cần vẽ lại.
+- Mẫu xóa watermark kiểu cũ (`wm` trong dữ liệu) không còn dùng; trang quản trị có nút xóa để giải phóng kho ảnh.
 
 ## 4c. Cắt khung 4:5 giữ trọn người mẫu
 
@@ -105,8 +107,8 @@ Máy chủ (`server/`) dựng trang mỗi lần có người mở, từ các ph�
 1. Khối `<script type="application/json" id="store">`: toàn bộ dữ liệu cửa hàng (bảng `meta` và `products`).
 2. CSS (`src/base.css`, `src/admin.css`), khuôn giao diện (`src/tpl.html`).
 3. Khối `id="media"` chứa ảnh bìa và logo dạng base64, rồi mã chạy trang (`src/app.js`).
-4. Ảnh sản phẩm và ảnh mẫu watermark nằm trong kho ảnh (bảng `assets`), gọi bằng `/_blob/<id>`.
-5. `src/imgtools.js` (xóa watermark, AI vẽ lại, nhận diện người): phục vụ ở `/imgtools.js`, chỉ trang quản trị tải khi cần.
+4. Ảnh sản phẩm (và ảnh mẫu watermark kiểu cũ, nếu còn) nằm trong kho ảnh (bảng `assets`), gọi bằng `/_blob/<id>`.
+5. `src/imgtools.js` (tự tìm và xóa watermark, AI vẽ lại nền, nhận diện người, cắt khung): phục vụ ở `/imgtools.js`, chỉ trang quản trị tải khi cần. Mô hình AI tải từ HuggingFace và Google (có kiểm tra mã băm), dự phòng ở `/models/<tên file>` nếu đặt file vào thư mục `models/`.
 
 Khối `store` có dạng, mỗi mục một dòng:
 
@@ -114,7 +116,7 @@ Khối `store` có dạng, mỗi mục một dòng:
 {"v":1,"rev":2,
 "shop":{...},
 "brand":{"st":"f","sz":34},
-"wm":[{"id":"w1abc","name":"Xưởng ABC","v":2,"m":"a:<id>","rw":1080,"rh":1440,"x":171,"y":824,"w":733,"h":316,"n":14}],
+"wm":[],
 "vouchers":[
 {"code":"FREEA10","pct":10,"max":50000},
 {"code":"FREESHIP","ship":1,"min":199000}
@@ -132,10 +134,10 @@ Khối `store` có dạng, mỗi mục một dòng:
 
 - `shop`: name, by, title (tên trên tab trình duyệt), desc, phone, zalo (https), hours, shipFee, freeShip, saleEnd (hết giờ này giá giảm tự tắt), tryon (để trống, phòng thử đồ đang tạm ngưng), bank, notice (dòng thông báo trên cùng), headline, intro.
 - `brand`: cài đặt logo trên ảnh. st là "f" (logo đầy đủ) hoặc "s" (chỉ chữ FREE.A). sz là cỡ logo theo % bề ngang ảnh, từ 18 đến 60.
-- `wm`: mẫu xóa watermark theo nhà sỉ, tối đa 30. Kiểu mới (`v:2`): id, name, m (ảnh mẫu PNG trong kho: nửa trái màu watermark, nửa phải độ đục từng điểm), rw×rh (khổ ảnh gốc đã học), x, y, w, h (khung chứa watermark trên khổ đó), n (số ảnh đã học). Kiểu cũ: r là danh sách vùng [x, y, rộng, cao] theo tỉ lệ khung ảnh (0 đến 1). Agent không tự tạo hay sửa mẫu, chỉ tạo qua trang quản trị.
+- `wm`: mẫu xóa watermark kiểu cũ (học từ nhiều ảnh), không còn dùng từ 26/11/2026 vì trang tự tìm watermark trên từng ảnh. Giữ lại để chủ shop xóa trong mục Cửa hàng (giải phóng ảnh mẫu trong kho). Agent không thêm mẫu mới.
 - `vouchers`: code (chữ hoa và số), pct (% giảm) và max (giảm tối đa), hoặc ship:1 (miễn phí giao hàng); min là đơn tối thiểu.
 - `looks`: bộ phối sẵn. ids là mã sản phẩm, off là % giảm khi mua cả bộ. Bộ nào có sản phẩm bị ẩn hoặc xóa sẽ tự ẩn.
-- `products`: id (số, không trùng), sku (mã sản phẩm, không trùng, dùng khi nhập hàng loạt), name, cat, shape (kiểu hình minh họa khi chưa có ảnh), pat, price, sale (phải nhỏ hơn price), sizes, colors, mat, desc, tag, hidden:true (tạm ẩn), photos (tối đa 8 ảnh, ảnh đầu là ảnh chính). Mỗi ảnh: s là bản đã gán logo, o là bản gốc đã cắt (đã xóa watermark nếu có mẫu), m là vị trí logo (x, y, w theo tỉ lệ ảnh; v, vm màu logo; st kiểu; a=1 nếu vị trí tự động). Sản phẩm đứng trước hiện trước.
+- `products`: id (số, không trùng), sku (mã sản phẩm, không trùng, dùng khi nhập hàng loạt), name, cat, shape (kiểu hình minh họa khi chưa có ảnh), pat, price, sale (phải nhỏ hơn price), sizes, colors, mat, desc, tag, hidden:true (tạm ẩn), photos (tối đa 8 ảnh, ảnh đầu là ảnh chính). Mỗi ảnh: s là bản đã gán logo, o là bản gốc đã cắt (đã xóa watermark nếu bật Tự tìm và xóa watermark khi nhập), m là vị trí logo (x, y, w theo tỉ lệ ảnh; v, vm màu logo; st kiểu; a=1 nếu vị trí tự động). Sản phẩm đứng trước hiện trước.
 
 ## 6. Cách agent sửa dữ liệu
 
@@ -148,7 +150,7 @@ Khối `store` có dạng, mỗi mục một dòng:
 
 ## 7. Việc nào cần chủ shop duyệt
 
-- Cần duyệt trước: đổi giá, tạo hoặc sửa mã giảm giá, xóa sản phẩm, đổi số điện thoại, Zalo, thông tin chuyển khoản, đổi phí giao hàng, dọn kho ảnh, tạo mẫu xóa watermark cho nhà sỉ mới.
+- Cần duyệt trước: đổi giá, tạo hoặc sửa mã giảm giá, xóa sản phẩm, đổi số điện thoại, Zalo, thông tin chuyển khoản, đổi phí giao hàng, dọn kho ảnh, nhập ảnh của nhà sỉ mới có watermark.
 - Được làm rồi báo lại: sửa lỗi chính tả, viết lại mô tả, đặt tên và danh mục cho sản phẩm vừa nhập (vẫn để ẩn), sắp xếp lại thứ tự, chuẩn bị ảnh và bảng giá cho Nhập hàng loạt.
 - Không bao giờ làm: đánh giá giả, số lượt bán giả, dùng ảnh của shop khác, xóa watermark trên ảnh không phải của nhà sỉ đã cho phép, tự đoán giá, thu thập thông tin thanh toán của khách.
 
@@ -164,6 +166,6 @@ Khối `store` có dạng, mỗi mục một dòng:
 - Đơn hàng lưu vào cơ sở dữ liệu, xem ở `/admin`; khách vẫn gửi nội dung đơn qua Zalo để shop xác nhận. Chưa có báo đơn mới qua email hay Zalo.
 - Chưa có thanh toán online, quản lý kho hàng, tên miền riêng.
 - Kho ảnh tối đa 5000 file. Mỗi ảnh sản phẩm dùng 2 file, nên chứa được khoảng 2500 ảnh. Sau khi gán lại logo hàng loạt, bản cũ thành ảnh thừa: dọn bằng nút trong mục Cửa hàng.
-- Xóa watermark theo mẫu chỉ áp dụng khi nhập hàng loạt. Ảnh đã nhập trước đó muốn xóa thì dùng khung Chỉnh ảnh, Tô để xóa chữ (một ảnh lẻ không có ảnh khác để so nên kém chính xác hơn xóa theo mẫu).
+- Tự xóa watermark chạy khi nhập hàng loạt. Ảnh đã nhập trước đó thì mở khung Chỉnh ảnh, Tô để xóa chữ, bấm Tìm chữ trên ảnh (một ảnh lẻ không có ảnh khác để so, nên chữ chưa chắc chắn chỉ được khoanh vàng để chủ shop tự tô).
 - Logo đang dùng được dựng lại từ ảnh bìa (chữ FREE.A và chim lấy từ ảnh, hai dòng chữ nhỏ gõ lại bằng phông Montserrat). Khi có file logo gốc PNG nền trong suốt, thay ở mục Cửa hàng, Đổi logo.
 - 12 sản phẩm ban đầu là mẫu thử có hình minh họa, giá và bảng size do Claude đề xuất, chờ chủ shop thay bằng hàng thật.
